@@ -1019,6 +1019,7 @@ $('btn-continue').onclick = () => {
     Quests.render();
   }
   wave.num = s.wave;
+  document.getElementById('wave-num').textContent = `ВОЛНА ${wave.num}`;
   started = true;
   $('start-screen').style.display = 'none';
   wave.state = 'intermission';

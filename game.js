@@ -547,6 +547,7 @@ function killEnemy(e, byPlayer = true) {
     if (e.T.boss || Math.random() < 0.06) spawnPickup('health', p.x + rand(-2, 2), p.z + rand(-2, 2));
     checkLevel();
     Quests.onKill(e.type);
+    Ach.onKill(e.type);
   }
   updateWaveCounter();
 }
@@ -637,6 +638,9 @@ function updateWaveCounter() {
     SFX.buy();
     Quests.onWave(wave.num);
     updateHUD();
+    saveGame();
+    Ach.onWave(wave.num);
+    Ach.onCoins(player.coins);
   }
 }
 
@@ -811,6 +815,8 @@ function checkLevel() {
     showToast(`⬆ УРОВЕНЬ ${player.level}! HP восстановлено`, 2.5);
     SFX.levelup();
     Quests.onLevel();
+    Ach.onLevel(player.level);
+    saveGame();
   }
   updateHUD();
 }
@@ -916,8 +922,77 @@ function switchWeapon(i) {
   updateHUD();
 }
 
+// ---------------------------------------------------------------------------
+// СОХРАНЕНИЯ И ДОСТИЖЕНИЯ
+// ---------------------------------------------------------------------------
+const SAVE_KEY = 'nw_save_v1';
+const ACH_KEY = 'nw_achievements_v1';
+
+function saveGame() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({
+      wave: wave.num,
+      level: player.level,
+      xp: player.xp,
+      coins: player.coins,
+      kills: player.kills,
+      maxHp: player.maxHp,
+      damageMult: player.damageMult,
+      fireRateMult: player.fireRateMult,
+      speedMult: player.speedMult,
+      shotgunAmmo: WEAPONS[1].ammo,
+      railAmmo: WEAPONS[2].ammo,
+      shopCounts: shop.counts,
+      questProgress: Quests.list.map(q => ({ id: q.id, cur: q.cur, done: q.done })),
+      ts: Date.now(),
+    }));
+  } catch (_) { /* приватный режим — играем без сейвов */ }
+}
+function loadGame() {
+  try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (_) { return null; }
+}
+function clearGame() { try { localStorage.removeItem(SAVE_KEY); } catch (_) {} }
+
+const Ach = {
+  defs: [
+    { id: 'first-blood', title: 'Первая кровь',   hint: 'Убей первого врага' },
+    { id: 'wave-5',      title: 'Ветеран',        hint: 'Переживи волну 5' },
+    { id: 'wave-10',     title: 'Легенда пустошей', hint: 'Переживи волну 10' },
+    { id: 'boss-1',      title: 'Голова с плеча', hint: 'Убей первого босса' },
+    { id: 'coins-100',   title: 'Банкир',         hint: 'Имей 100 монет' },
+    { id: 'coins-500',   title: 'Магнат',         hint: 'Имей 500 монет' },
+    { id: 'level-5',     title: 'Закалённый',     hint: 'Достигни 5 уровня' },
+    { id: 'kills-50',    title: 'Громила-истребитель', hint: '50 убийств' },
+  ],
+  unlocked: (() => { try { return JSON.parse(localStorage.getItem(ACH_KEY)) || {}; } catch (_) { return {}; } })(),
+  unlock(id) {
+    if (this.unlocked[id]) return;
+    this.unlocked[id] = Date.now();
+    try { localStorage.setItem(ACH_KEY, JSON.stringify(this.unlocked)); } catch (_) {}
+    const def = this.defs.find(d => d.id === id);
+    if (def) showToast(`🏆 ДОСТИЖЕНИЕ: ${def.title}`, 3);
+    SFX.levelup();
+  },
+  onKill(type) {
+    this.unlock('first-blood');
+    if (type === 'boss') this.unlock('boss-1');
+    if (player.kills >= 50) this.unlock('kills-50');
+  },
+  onWave(w) {
+    if (w >= 5) this.unlock('wave-5');
+    if (w >= 10) this.unlock('wave-10');
+  },
+  onCoins(c) {
+    if (c >= 100) this.unlock('coins-100');
+    if (c >= 500) this.unlock('coins-500');
+  },
+  onLevel(l) { if (l >= 5) this.unlock('level-5'); },
+  count() { return Object.keys(this.unlocked).length; },
+};
+
 $('btn-play').onclick = () => {
   SFX.init();
+  clearGame();
   started = true;
   $('start-screen').style.display = 'none';
   wave.state = 'intermission';
@@ -925,6 +1000,36 @@ $('btn-play').onclick = () => {
   showToast('Приближается волна 1…', 3);
   lockPointer();
 };
+
+// продолжение: восстановить статы и вернуться прямо в интермиссию следующей волны
+$('btn-continue').onclick = () => {
+  const s = loadGame();
+  if (!s) return;
+  SFX.init();
+  player.level = s.level; player.xp = s.xp; player.coins = s.coins;
+  player.kills = s.kills; player.maxHp = s.maxHp; player.hp = player.maxHp;
+  player.damageMult = s.damageMult; player.fireRateMult = s.fireRateMult; player.speedMult = s.speedMult;
+  WEAPONS[1].ammo = s.shotgunAmmo; WEAPONS[2].ammo = s.railAmmo;
+  if (s.shopCounts) shop.counts = s.shopCounts;
+  if (s.questProgress) {
+    for (const saved of s.questProgress) {
+      const q = Quests.list.find(x => x.id === saved.id);
+      if (q) { q.cur = saved.cur; q.done = saved.done; }
+    }
+    Quests.render();
+  }
+  wave.num = s.wave;
+  started = true;
+  $('start-screen').style.display = 'none';
+  wave.state = 'intermission';
+  wave.timer = 5;
+  wave._lastCount = undefined;
+  showToast(`Продолжаем с волны ${s.wave}. Снова в бой!`, 3);
+  updateHUD();
+  lockPointer();
+};
+// показать кнопку продолжения, если есть сейв
+if (loadGame()) $('btn-continue').style.display = 'inline-block';
 
 // ---------------------------------------------------------------------------
 // СТРЕЛЬБА
@@ -1026,8 +1131,10 @@ function doGameOver() {
     `Убийств: <b style="color:#0ff">${player.kills}</b><br>` +
     `Уровень: <b style="color:#0ff">${player.level}</b><br>` +
     `Монет собрано: <b style="color:#0ff">${player.coins}</b><br>` +
-    `Время: <b style="color:#0ff">${mins}м ${secs}с</b>`;
+    `Время: <b style="color:#0ff">${mins}м ${secs}с</b><br>` +
+    `Достижений: <b style="color:#ff0">${Ach.count()} / ${Ach.defs.length}</b>`;
   $('gameover-screen').style.display = 'flex';
+  clearGame();
 }
 
 // ---------------------------------------------------------------------------

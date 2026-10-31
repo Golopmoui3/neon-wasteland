@@ -905,6 +905,21 @@ function resetInput() {
 window.addEventListener('blur', resetInput);
 document.addEventListener('visibilitychange', () => { if (document.hidden) resetInput(); });
 
+function setPaused(val) {
+  if (!started || gameOver || shop.open) return;
+  paused = val;
+  const pScreen = $('pause-screen');
+  if (pScreen) pScreen.style.display = paused ? 'flex' : 'none';
+  if (paused) {
+    resetInput();
+    if (document.pointerLockElement === canvas) {
+      document.exitPointerLock?.();
+    }
+  } else {
+    lockPointer();
+  }
+}
+
 function lockPointer() {
   if (gameOver || shop.open) return;
   try {
@@ -914,17 +929,35 @@ function lockPointer() {
 }
 canvas.addEventListener('click', () => {
   SFX.init();
-  if (started && !gameOver && !shop.open) lockPointer();
+  if (started && !gameOver && !shop.open) {
+    if (paused) setPaused(false);
+    else lockPointer();
+  }
 });
+const pauseScreenEl = $('pause-screen');
+if (pauseScreenEl) {
+  pauseScreenEl.addEventListener('click', e => {
+    if (e.target === pauseScreenEl) setPaused(false);
+  });
+}
+const btnResume = $('btn-resume');
+if (btnResume) {
+  btnResume.onclick = () => {
+    SFX.init();
+    setPaused(false);
+  };
+}
+
 document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement === canvas;
-  if (!locked) resetInput();
-  if (started && !locked && !gameOver && !shop.open) {
-    paused = true;
-    showToast('⏸ ПАУЗА — кликни по экрану, чтобы продолжить', 9999);
-  } else if (locked) {
+  if (!locked) {
+    resetInput();
+    if (started && !gameOver && !shop.open) {
+      setPaused(true);
+    }
+  } else {
     paused = false;
-    $('toast').style.opacity = 0;
+    if (pauseScreenEl) pauseScreenEl.style.display = 'none';
   }
 });
 document.addEventListener('mousemove', e => {
@@ -937,7 +970,15 @@ document.addEventListener('mousedown', e => { if (e.button === 0) mouseDown = tr
 document.addEventListener('mouseup', e => { if (e.button === 0) mouseDown = false; });
 document.addEventListener('keydown', e => {
   keys[e.code] = true;
-  if (!started) return;
+  if (e.code === 'Escape') {
+    if (shop.open) {
+      shop.hide();
+    } else if (started && !gameOver) {
+      setPaused(!paused);
+    }
+    return;
+  }
+  if (!started || paused) return;
   if (e.code === 'Digit1') switchWeapon(0);
   if (e.code === 'Digit2') switchWeapon(1);
   if (e.code === 'Digit3') switchWeapon(2);
@@ -946,9 +987,6 @@ document.addEventListener('keydown', e => {
     if (shop.open) shop.hide();
     else if (d < 8) shop.show();
     else showToast('Магазин — у Маяка в центре арены', 1.5);
-  }
-  if (e.code === 'Escape' && shop.open) {
-    shop.hide();
   }
   if (e.code === 'KeyM') {
     const isLarge = mmScale <= 0.2;
@@ -1192,7 +1230,9 @@ function damagePlayer(dmg, fromPos) {
 }
 function doGameOver() {
   gameOver = true;
-  document.exitPointerLock();
+  const pScreen = $('pause-screen');
+  if (pScreen) pScreen.style.display = 'none';
+  document.exitPointerLock?.();
   const mins = Math.floor(gameTime / 60), secs = Math.floor(gameTime % 60);
   $('gameover-stats').innerHTML =
     `Волна: <b style="color:#0ff">${wave.num}</b><br>` +

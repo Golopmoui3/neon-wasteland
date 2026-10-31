@@ -44,7 +44,7 @@ function terrainH(x, z) {
 const SFX = (() => {
   let ctx = null, master = null, noiseBuf = null;
   function init() {
-    if (ctx) return;
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     master = ctx.createGain(); master.gain.value = 0.16; master.connect(ctx.destination);
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 1, ctx.sampleRate);
@@ -53,23 +53,29 @@ const SFX = (() => {
   }
   function tone(f0, f1, dur, type = 'square', vol = 0.5, delay = 0) {
     if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
     const t = ctx.currentTime + delay;
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = type; o.frequency.setValueAtTime(f0, t);
     o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02);
+    o.connect(g); g.connect(master);
+    o.onended = () => { try { g.disconnect(); o.disconnect(); } catch (_) {} };
+    o.start(t); o.stop(t + dur + 0.02);
   }
   function noise(dur, vol = 0.5, freq = 800, delay = 0) {
     if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume();
     const t = ctx.currentTime + delay;
     const s = ctx.createBufferSource(); s.buffer = noiseBuf; s.loop = true;
     const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq;
     const g = ctx.createGain();
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    s.connect(f); f.connect(g); g.connect(master); s.start(t); s.stop(t + dur + 0.02);
+    s.connect(f); f.connect(g); g.connect(master);
+    s.onended = () => { try { f.disconnect(); g.disconnect(); s.disconnect(); } catch (_) {} };
+    s.start(t); s.stop(t + dur + 0.02);
   }
   return {
     init,
@@ -166,6 +172,8 @@ const colliders = []; // {x,z,r}
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.15 });
   scene.add(new THREE.Mesh(geo, mat));
 }
@@ -180,6 +188,7 @@ const colliders = []; // {x,z,r}
 
 // --- Инстансинг: деревья / кристаллы / камни ---
 const dummy = new THREE.Object3D();
+const crystalsList = [];
 function scatter(count, minR, maxR, cb) {
   for (let i = 0; i < count; i++) {
     const a = Math.random() * Math.PI * 2, r = rand(minR, maxR);
@@ -198,15 +207,17 @@ function scatter(count, minR, maxR, cb) {
   const leaves = new THREE.InstancedMesh(leafG, leafM, N);
   let placed = 0;
   scatter(N, 26, 270, (x, z, i, h) => {
-    if (h > 26) { dummy.position.set(0, -500, 0); dummy.updateMatrix(); trunks.setMatrixAt(i, dummy.matrix); leaves.setMatrixAt(i, dummy.matrix); return; }
+    if (h > 26) return;
     const s = rand(0.8, 1.7);
-    dummy.position.set(x, h + 1.1 * s, z); dummy.scale.setScalar(s); dummy.rotation.y = rand(0, 6.28);
-    dummy.updateMatrix(); trunks.setMatrixAt(i, dummy.matrix);
-    dummy.position.y = h + 3.4 * s; dummy.updateMatrix(); leaves.setMatrixAt(i, dummy.matrix);
+    dummy.position.set(x, h + 1.1 * s, z); dummy.scale.setScalar(s); dummy.rotation.set(0, rand(0, 6.28), 0);
+    dummy.updateMatrix(); trunks.setMatrixAt(placed, dummy.matrix);
+    dummy.position.y = h + 3.4 * s; dummy.updateMatrix(); leaves.setMatrixAt(placed, dummy.matrix);
     colliders.push({ x, z, r: 0.8 * s });
     placed++;
   });
   trunks.count = placed; leaves.count = placed;
+  trunks.instanceMatrix.needsUpdate = true; leaves.instanceMatrix.needsUpdate = true;
+  trunks.frustumCulled = false; leaves.frustumCulled = false;
   scene.add(trunks); scene.add(leaves);
 }
 {
@@ -217,16 +228,19 @@ function scatter(count, minR, maxR, cb) {
   const inst = new THREE.InstancedMesh(g, m, N);
   let placed = 0;
   scatter(N, 22, 265, (x, z, i, h) => {
-    if (h > 24) { dummy.position.set(0, -500, 0); dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix); return; }
+    if (h > 24) return;
     const s = rand(0.7, 2.1);
     dummy.position.set(x, h + 0.9 * s, z);
     dummy.scale.set(s, s * rand(1.3, 2.2), s);
     dummy.rotation.set(rand(-0.15, 0.15), rand(0, 6.28), rand(-0.15, 0.15));
-    dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix);
+    dummy.updateMatrix(); inst.setMatrixAt(placed, dummy.matrix);
     colliders.push({ x, z, r: 1.1 * s });
+    crystalsList.push({ x, z });
     placed++;
   });
   inst.count = placed;
+  inst.instanceMatrix.needsUpdate = true;
+  inst.frustumCulled = false;
   scene.add(inst);
   window._crystalMat = m;
 }
@@ -238,16 +252,18 @@ function scatter(count, minR, maxR, cb) {
   const inst = new THREE.InstancedMesh(g, m, N);
   let placed = 0;
   scatter(N, 20, 268, (x, z, i, h) => {
-    if (h > 30) { dummy.position.set(0, -500, 0); dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix); return; }
+    if (h > 30) return;
     const s = rand(0.6, 1.8);
     dummy.position.set(x, h + 0.5 * s, z);
     dummy.scale.setScalar(s);
     dummy.rotation.set(rand(0, 3), rand(0, 6.28), rand(0, 3));
-    dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix);
+    dummy.updateMatrix(); inst.setMatrixAt(placed, dummy.matrix);
     colliders.push({ x, z, r: 1.5 * s });
     placed++;
   });
   inst.count = placed;
+  inst.instanceMatrix.needsUpdate = true;
+  inst.frustumCulled = false;
   scene.add(inst);
 }
 
@@ -321,7 +337,11 @@ const sparks = (() => {
           s.x += s.v.x * dt; s.y += s.v.y * dt; s.z += s.v.z * dt;
           if (s.y < terrainH(s.x, s.z)) s.y = terrainH(s.x, s.z);
           pos[i * 3] = s.x; pos[i * 3 + 1] = s.y; pos[i * 3 + 2] = s.z;
-        } else { pos[i * 3 + 1] = -999; }
+          if (s.life <= 0) {
+            pos[i * 3 + 1] = -999;
+            dirty = true;
+          }
+        }
       }
       if (dirty) geo.attributes.position.needsUpdate = true;
     }
@@ -468,14 +488,30 @@ const WEAPONS = [
 const weaponState = { cur: 0, cooldown: 0 };
 
 // ---------------------------------------------------------------------------
-// ВРАГИ
+// ВРАГИ И ПУЛ РЕСУРСОВ
 // ---------------------------------------------------------------------------
+const SHARED_RES = {
+  enemyBodyGeo: new THREE.IcosahedronGeometry(1, 0),
+  enemyEyeGeo: new THREE.SphereGeometry(0.28, 8, 8),
+  enemyEyeMat: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  hpBgMat: new THREE.SpriteMaterial({ color: 0x000000 }),
+  hpFgMat: new THREE.SpriteMaterial({ color: 0x22ff44 }),
+  projGeo: new THREE.SphereGeometry(0.25, 8, 8),
+  projMat: new THREE.MeshBasicMaterial({ color: 0x00ff88 }),
+  coinGeo: new THREE.CylinderGeometry(0.32, 0.32, 0.08, 12),
+  coinMat: new THREE.MeshStandardMaterial({ color: 0x332200, emissive: 0xffcc00, emissiveIntensity: 1.2, metalness: 0.8, roughness: 0.3 }),
+  healthGeo: new THREE.BoxGeometry(0.55, 0.55, 0.55),
+  healthMat: new THREE.MeshStandardMaterial({ color: 0x003300, emissive: 0x00ff44, emissiveIntensity: 1.0 }),
+  ammoGeo: new THREE.BoxGeometry(0.6, 0.4, 0.4),
+  ammoMat: new THREE.MeshStandardMaterial({ color: 0x001133, emissive: 0x00aaff, emissiveIntensity: 1.0 }),
+};
+
 const TYPES = {
   grunt:   { name: 'ГРУНТ',    hp: 32,  speed: 3.4, dmg: 9,  scale: 1.0, color: 0xff3344, xp: 20, coins: [1, 2], coinChance: 0.65, hitR: 1.0 },
   speeder: { name: 'СПРИНТЕР', hp: 16,  speed: 7.2, dmg: 5,  scale: 0.7, color: 0xffaa00, xp: 15, coins: [1, 1], coinChance: 0.5, hitR: 0.7 },
   spitter: { name: 'ПЛЕВУН',   hp: 26,  speed: 2.6, dmg: 11, scale: 0.9, color: 0x00ff88, xp: 25, coins: [1, 2], coinChance: 0.6, hitR: 0.9, ranged: true },
-  brute:   { name: 'ГРОМИЛА',  hp: 130, speed: 2.1, dmg: 22, scale: 1.9, color: 0xff00ff, xp: 60, coins: [3, 5], coinChance: 1, hitR: 1.8 },
-  boss:    { name: 'БОСС',     hp: 650, speed: 2.5, dmg: 30, scale: 3.0, color: 0xffff00, xp: 400, coins: [14, 18], coinChance: 1, hitR: 3.0, boss: true },
+  brute:   { name: 'ГРОМИЛА',  hp: 130, speed: 2.1, dmg: 22, scale: 1.9, color: 0xff00ff, xp: 60, coins: [3, 5], coinChance: 1, hitR: 1.1 },
+  boss:    { name: 'БОСС',     hp: 650, speed: 2.5, dmg: 30, scale: 3.0, color: 0xffff00, xp: 400, coins: [14, 18], coinChance: 1, hitR: 1.6, boss: true },
 };
 
 const enemies = [];
@@ -487,20 +523,17 @@ function makeEnemy(type, x, z) {
     color: 0x111122, emissive: T.color, emissiveIntensity: 1.1,
     roughness: 0.4, metalness: 0.5, flatShading: true,
   });
-  const body = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 0), bodyMat);
+  const body = new THREE.Mesh(SHARED_RES.enemyBodyGeo, bodyMat);
   body.scale.set(1, 1.25, 1);
   g.add(body);
-  const eye = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xffffff })
-  );
+  const eye = new THREE.Mesh(SHARED_RES.enemyEyeGeo, SHARED_RES.enemyEyeMat);
   eye.position.set(0, 0.25, -0.85);
   g.add(eye);
   g.scale.setScalar(T.scale);
 
   // полоска HP
-  const hpBg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x000000 }));
-  const hpFg = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x22ff44 }));
+  const hpBg = new THREE.Sprite(SHARED_RES.hpBgMat);
+  const hpFg = new THREE.Sprite(SHARED_RES.hpFgMat);
   const bw = 1.4 * T.scale;
   hpBg.scale.set(bw, 0.14, 1); hpFg.scale.set(bw, 0.1, 1);
   hpBg.position.y = 1.9 * T.scale; hpFg.position.y = 1.9 * T.scale;
@@ -555,14 +588,11 @@ function killEnemy(e, byPlayer = true) {
 // --- Вражеские снаряды ---
 const projectiles = [];
 function spawnProjectile(from, target, dmg, color = 0x00ff88) {
-  const m = new THREE.Mesh(
-    new THREE.SphereGeometry(0.25, 8, 8),
-    new THREE.MeshBasicMaterial({ color })
-  );
+  const m = new THREE.Mesh(SHARED_RES.projGeo, color === 0x00ff88 ? SHARED_RES.projMat : new THREE.MeshBasicMaterial({ color }));
   m.position.copy(from);
   const dir = target.clone().sub(from).normalize();
   scene.add(m);
-  projectiles.push({ m, dir, speed: 14, dmg, life: 4 });
+  projectiles.push({ m, dir, speed: 14, dmg, life: 4, customMat: color !== 0x00ff88 ? m.material : null });
   SFX.spit();
 }
 
@@ -574,21 +604,12 @@ function spawnPickup(kind, x, z) {
   let m;
   const y = terrainH(x, z);
   if (kind === 'coin') {
-    m = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.32, 0.08, 12),
-      new THREE.MeshStandardMaterial({ color: 0x332200, emissive: 0xffcc00, emissiveIntensity: 1.2, metalness: 0.8, roughness: 0.3 })
-    );
+    m = new THREE.Mesh(SHARED_RES.coinGeo, SHARED_RES.coinMat);
     m.rotation.x = Math.PI / 2;
   } else if (kind === 'health') {
-    m = new THREE.Mesh(
-      new THREE.BoxGeometry(0.55, 0.55, 0.55),
-      new THREE.MeshStandardMaterial({ color: 0x003300, emissive: 0x00ff44, emissiveIntensity: 1.0 })
-    );
+    m = new THREE.Mesh(SHARED_RES.healthGeo, SHARED_RES.healthMat);
   } else {
-    m = new THREE.Mesh(
-      new THREE.BoxGeometry(0.6, 0.4, 0.4),
-      new THREE.MeshStandardMaterial({ color: 0x001133, emissive: 0x00aaff, emissiveIntensity: 1.0 })
-    );
+    m = new THREE.Mesh(SHARED_RES.ammoGeo, SHARED_RES.ammoMat);
   }
   m.position.set(x, y + 0.8, z);
   scene.add(m);
@@ -669,7 +690,9 @@ const Quests = {
   onWave(w) {
     for (const q of this.list) {
       if (q.done || q.kind !== 'wave') continue;
-      if (w >= q.goal) this.bump(q, q.goal - q.cur);
+      q.cur = Math.min(q.goal, w);
+      this.check(q);
+      this.render();
     }
   },
   onBuy() {
@@ -701,8 +724,8 @@ const Quests = {
 };
 // монеты: накопительный счётчик собранных
 let coinsCollectedTotal = 0;
-Quests.onCoinsPickup = function () {
-  coinsCollectedTotal++;
+Quests.onCoinsPickup = function (val = 1) {
+  coinsCollectedTotal += val;
   for (const q of this.list) if (!q.done && q.kind === 'coins') { q.cur = Math.min(q.goal, coinsCollectedTotal); this.check(q); }
   this.render();
 };
@@ -733,6 +756,7 @@ const shop = {
     it.apply();
     SFX.buy();
     Quests.onBuy();
+    saveGame();
     updateHUD();
     this.render();
   },
@@ -792,13 +816,13 @@ function addKillFeed(text) {
   setTimeout(() => { if (line.parentNode) line.parentNode.removeChild(line); }, 4600);
 }
 function updateHUD() {
-  $('hp-text').textContent = `${Math.ceil(player.hp)}/${player.maxHp}`;
+  $('hp-text').textContent = `${Math.max(0, Math.ceil(player.hp))}/${player.maxHp}`;
   $('hp-bar').style.width = `${clamp(player.hp / player.maxHp * 100, 0, 100)}%`;
   $('xp-bar').style.width = `${clamp(player.xp / XP_NEEDED(player.level) * 100, 0, 100)}%`;
   $('lvl').textContent = player.level;
   $('coins').textContent = player.coins;
   $('kills').textContent = player.kills;
-  $('dmgstat').textContent = Math.round(WEAPONS[0].dmg * player.damageMult);
+  $('dmgstat').textContent = Math.round(WEAPONS[weaponState.cur].dmg * player.damageMult);
   $('rofstat').textContent = 'x' + player.fireRateMult.toFixed(1);
   $('weapon-name').textContent = WEAPONS[weaponState.cur].name;
   $('ammo').textContent = WEAPONS[weaponState.cur].ammo === Infinity ? '∞' : WEAPONS[weaponState.cur].ammo;
@@ -834,15 +858,20 @@ function drawMinimap() {
   const wz = z => cy + (z - player.pos.z) * mmScale;
   // маяк
   mmCtx.fillStyle = '#0ff';
-  mmCtx.beginPath(); mmCtx.arc(wx(0), wz(0), 4, 0, 7); mmCtx.fill();
-  // сетка-кольцо мира
+  mmCtx.beginPath(); mmCtx.arc(wx(0), wz(0), 4, 0, Math.PI * 2); mmCtx.fill();
+  // кристаллы
+  mmCtx.fillStyle = '#f0f';
+  for (const c of crystalsList) {
+    mmCtx.fillRect(wx(c.x) - 1.5, wz(c.z) - 1.5, 3, 3);
+  }
+  // сетка-кольцо арены
   mmCtx.strokeStyle = '#0ff3';
-  mmCtx.beginPath(); mmCtx.arc(wx(0), wz(0), 280 * mmScale, 0, 7); mmCtx.stroke();
+  mmCtx.beginPath(); mmCtx.arc(wx(0), wz(0), 295 * mmScale, 0, Math.PI * 2); mmCtx.stroke();
   // враги
   for (const e of enemies) {
     mmCtx.fillStyle = e.T.boss ? '#ff0' : '#f44';
     const r = e.T.boss ? 4 : 2.4;
-    mmCtx.beginPath(); mmCtx.arc(wx(e.pos.x), wz(e.pos.z), r, 0, 7); mmCtx.fill();
+    mmCtx.beginPath(); mmCtx.arc(wx(e.pos.x), wz(e.pos.z), r, 0, Math.PI * 2); mmCtx.fill();
   }
   // лут
   mmCtx.fillStyle = '#fd0';
@@ -869,6 +898,13 @@ let started = false;
 let paused = false;
 let gameOver = false;
 
+function resetInput() {
+  for (const k in keys) keys[k] = false;
+  mouseDown = false;
+}
+window.addEventListener('blur', resetInput);
+document.addEventListener('visibilitychange', () => { if (document.hidden) resetInput(); });
+
 function lockPointer() {
   if (gameOver || shop.open) return;
   try {
@@ -876,9 +912,13 @@ function lockPointer() {
     if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch (_) { /* повторный запрос слишком рано — игнорируем */ }
 }
-canvas.addEventListener('click', () => { SFX.init(); if (started && !paused) lockPointer(); });
+canvas.addEventListener('click', () => {
+  SFX.init();
+  if (started && !gameOver && !shop.open) lockPointer();
+});
 document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement === canvas;
+  if (!locked) resetInput();
   if (started && !locked && !gameOver && !shop.open) {
     paused = true;
     showToast('⏸ ПАУЗА — кликни по экрану, чтобы продолжить', 9999);
@@ -904,12 +944,18 @@ document.addEventListener('keydown', e => {
   if (e.code === 'KeyE') {
     const d = Math.hypot(player.pos.x - BEACON.x, player.pos.z - BEACON.z);
     if (shop.open) shop.hide();
-    else if (d < 7) shop.show();
+    else if (d < 8) shop.show();
     else showToast('Магазин — у Маяка в центре арены', 1.5);
   }
+  if (e.code === 'Escape' && shop.open) {
+    shop.hide();
+  }
   if (e.code === 'KeyM') {
-    mmScale = mmScale > 0.2 ? 0.12 : 0.32;
-    mmCanvas.style.width = mmCanvas.style.height = (mmScale > 0.2 ? 180 : 320) + 'px';
+    const isLarge = mmScale <= 0.2;
+    mmScale = isLarge ? 0.32 : 0.12;
+    const size = isLarge ? 180 : 320;
+    mmCanvas.width = mmCanvas.height = size;
+    mmCanvas.style.width = mmCanvas.style.height = size + 'px';
   }
 });
 document.addEventListener('keyup', e => { keys[e.code] = false; });
@@ -917,7 +963,7 @@ function switchWeapon(i) {
   if (i === weaponState.cur) return;
   if (WEAPONS[i].ammo <= 0 && i !== 0) { showToast(`${WEAPONS[i].name}: нет патронов!`, 1.5); SFX.empty(); return; }
   weaponState.cur = i;
-  weaponState.cooldown = 0.25;
+  weaponState.cooldown = Math.max(weaponState.cooldown, 0.25);
   SFX.buy();
   updateHUD();
 }
@@ -935,6 +981,7 @@ function saveGame() {
       level: player.level,
       xp: player.xp,
       coins: player.coins,
+      coinsCollectedTotal,
       kills: player.kills,
       maxHp: player.maxHp,
       damageMult: player.damageMult,
@@ -993,6 +1040,7 @@ const Ach = {
 $('btn-play').onclick = () => {
   SFX.init();
   clearGame();
+  resetInput();
   started = true;
   $('start-screen').style.display = 'none';
   wave.state = 'intermission';
@@ -1006,7 +1054,9 @@ $('btn-continue').onclick = () => {
   const s = loadGame();
   if (!s) return;
   SFX.init();
+  resetInput();
   player.level = s.level; player.xp = s.xp; player.coins = s.coins;
+  if (s.coinsCollectedTotal !== undefined) coinsCollectedTotal = s.coinsCollectedTotal;
   player.kills = s.kills; player.maxHp = s.maxHp; player.hp = player.maxHp;
   player.damageMult = s.damageMult; player.fireRateMult = s.fireRateMult; player.speedMult = s.speedMult;
   WEAPONS[1].ammo = s.shotgunAmmo; WEAPONS[2].ammo = s.railAmmo;
@@ -1051,32 +1101,47 @@ function shoot() {
 
   const origin = camera.position.clone();
   const baseDir = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation);
+  const rightDir = new THREE.Vector3(1, 0, 0).applyEuler(camera.rotation);
+  const upDir = new THREE.Vector3(0, 1, 0).applyEuler(camera.rotation);
   const muzzle = origin.clone()
     .add(baseDir.clone().multiplyScalar(0.6))
     .add(new THREE.Vector3(0.25, -0.2, 0).applyEuler(camera.rotation));
   muzzleFlash(muzzle, w.color, 7);
 
+  // Оптимизированный расчет предельной дистанции по рельефу и препятствиям
+  let sharedMaxT = 130;
+  for (let t = 2; t < sharedMaxT; t += 4) {
+    const px = origin.x + baseDir.x * t, py = origin.y + baseDir.y * t, pz = origin.z + baseDir.z * t;
+    if (py < terrainH(px, pz)) { sharedMaxT = t; break; }
+  }
+  for (const c of colliders) {
+    const dx = c.x - origin.x, dz = c.z - origin.z;
+    const t = dx * baseDir.x + dz * baseDir.z;
+    if (t > 0.5 && t < sharedMaxT) {
+      const perpX = origin.x + baseDir.x * t - c.x;
+      const perpZ = origin.z + baseDir.z * t - c.z;
+      if (perpX * perpX + perpZ * perpZ < c.r * c.r) {
+        sharedMaxT = t;
+      }
+    }
+  }
+
   let anyHit = false;
   for (let p = 0; p < w.pellets; p++) {
     const dir = baseDir.clone();
     if (w.spread) {
-      dir.x += rand(-w.spread, w.spread);
-      dir.y += rand(-w.spread, w.spread);
-      dir.z += rand(-w.spread, w.spread);
-      dir.normalize();
+      dir.addScaledVector(rightDir, rand(-w.spread, w.spread))
+         .addScaledVector(upDir, rand(-w.spread, w.spread))
+         .normalize();
     }
-    // расстояние до terrain-препятствия
-    let maxT = 130;
-    for (let t = 2; t < maxT; t += 2.5) {
-      const px = origin.x + dir.x * t, py = origin.y + dir.y * t, pz = origin.z + dir.z * t;
-      if (py < terrainH(px, pz)) { maxT = t; break; }
-    }
+    const maxT = sharedMaxT;
+
     // пересечение со сферами врагов
     const hits = [];
     for (const e of enemies) {
       const toE = e.pos.clone().sub(origin);
       const t = toE.dot(dir);
-      if (t < 0 || t > maxT) continue;
+      if (t < 0.5 || t > maxT) continue;
       const closest = origin.clone().add(dir.clone().multiplyScalar(t));
       const d = closest.distanceTo(e.pos);
       if (d < e.T.hitR * e.T.scale + 0.25) hits.push({ e, t });
@@ -1086,8 +1151,8 @@ function shoot() {
       anyHit = true;
       const list = w.pierce ? hits : [hits[0]];
       for (const h of list) damageEnemy(h.e, w.dmg * player.damageMult, dir);
-      const last = list[list.length - 1];
-      beams.fire(muzzle, origin.clone().add(dir.clone().multiplyScalar(last.t)), w.color, w.beamW);
+      const hitDist = w.pierce ? maxT : Math.max(0.7, list[0].t);
+      beams.fire(muzzle, origin.clone().add(dir.clone().multiplyScalar(hitDist)), w.color, w.beamW);
     } else {
       beams.fire(muzzle, origin.clone().add(dir.clone().multiplyScalar(maxT)), w.color, w.beamW);
     }
@@ -1108,14 +1173,16 @@ function damageEnemy(e, dmg, dir) {
 // УРОН ИГРОКУ / ЭФФЕКТЫ
 // ---------------------------------------------------------------------------
 let shake = 0;
-let hurtT = 0;
+let invulnT = 0;
 function damagePlayer(dmg, fromPos) {
-  player.hp -= dmg;
-  hurtT = 1;
+  if (invulnT > 0 || gameOver) return;
+  invulnT = 0.35;
+  player.hp = Math.max(0, player.hp - dmg);
   SFX.hurt();
   shake += 0.3;
   if (fromPos) {
-    const push = player.pos.clone().sub(fromPos).setY(0).normalize().multiplyScalar(2.2);
+    const push = player.pos.clone().sub(fromPos).setY(0);
+    if (push.lengthSq() > 0.001) push.normalize().multiplyScalar(2.2);
     player.vel.add(push);
   }
   $('damage-vignette').style.boxShadow = `inset 0 0 120px 40px rgba(255,0,0,${clamp(0.15 + dmg / 60, 0, 0.6)})`;
@@ -1131,7 +1198,7 @@ function doGameOver() {
     `Волна: <b style="color:#0ff">${wave.num}</b><br>` +
     `Убийств: <b style="color:#0ff">${player.kills}</b><br>` +
     `Уровень: <b style="color:#0ff">${player.level}</b><br>` +
-    `Монет собрано: <b style="color:#0ff">${player.coins}</b><br>` +
+    `Монет собрано: <b style="color:#0ff">${coinsCollectedTotal}</b><br>` +
     `Время: <b style="color:#0ff">${mins}м ${secs}с</b><br>` +
     `Достижений: <b style="color:#ff0">${Ach.count()} / ${Ach.defs.length}</b>`;
   $('gameover-screen').style.display = 'flex';
@@ -1187,8 +1254,18 @@ function movePlayer(dt) {
     showToast('Дальше — только Пустошь. Развернись.', 1.2);
   }
   const ground = terrainH(player.pos.x, player.pos.z);
-  if (player.pos.y <= ground) { player.pos.y = ground; player.vel.y = 0; player.onGround = true; }
-  else if (player.pos.y > ground + 0.1) player.onGround = false;
+  const distToGround = player.pos.y - ground;
+  if (distToGround <= 0) {
+    player.pos.y = ground;
+    player.vel.y = 0;
+    player.onGround = true;
+  } else if (distToGround < 0.35 && player.vel.y <= 0 && !keys['Space']) {
+    player.pos.y = ground;
+    player.vel.y = 0;
+    player.onGround = true;
+  } else if (distToGround > 0.1) {
+    player.onGround = false;
+  }
 
   // покачивание при ходьбе
   const speed2d = Math.hypot(player.vel.x, player.vel.z);
@@ -1213,12 +1290,20 @@ function updateEnemies(dt) {
   }
   for (const e of enemies) {
     const toP = player.pos.clone().sub(e.pos);
-    const dist = toP.length();
     toP.y = 0;
-    toP.normalize();
+    const dist = toP.length();
+    if (dist > 0.001) toP.divideScalar(dist);
+    else toP.set(0, 0, 1);
+
+    // удержание врага в пределах арены
+    const dW = Math.hypot(e.pos.x, e.pos.z);
+    if (dW > 290) {
+      e.pos.x *= 290 / dW;
+      e.pos.z *= 290 / dW;
+    }
 
     // движение к игроку (дальние — стоят/подходят)
-    const wantDist = e.T.ranged ? 16 : 1.4;
+    const wantDist = e.T.ranged ? 16 : Math.max(1.4, e.T.scale * 1.1);
     if (dist > wantDist) {
       e.pos.x += toP.x * e.speed * dt;
       e.pos.z += toP.z * e.speed * dt;
@@ -1253,11 +1338,11 @@ function updateEnemies(dt) {
     // боссовая ударная волна
     if (e.T.boss) {
       e.shockCd -= dt;
-      if (e.shockCd <= 0 && dist < 9) {
-        e.shockCd = 4;
+      if (e.shockCd <= 0 && dist < 12) {
+        e.shockCd = 4.5;
         rings.spawn(e.pos, 0xffff00, 16, 0.8);
         SFX.boss();
-        if (dist < 9) damagePlayer(25, e.pos);
+        if (dist < 10 && player.onGround) damagePlayer(25, e.pos);
       }
     }
     // анимация
@@ -1282,8 +1367,16 @@ function updateProjectiles(dt) {
       damagePlayer(pr.dmg, p);
       sparks.burst(p, 0x00ff88, 8, 4);
     }
-    if (hitPlayer || pr.life <= 0 || p.y < terrainH(p.x, p.z)) {
+    let hitObstacle = false;
+    for (const c of colliders) {
+      const dx = p.x - c.x, dz = p.z - c.z;
+      if (dx * dx + dz * dz < c.r * c.r && Math.abs(p.y - terrainH(c.x, c.z)) < 6) {
+        hitObstacle = true; break;
+      }
+    }
+    if (hitPlayer || hitObstacle || pr.life <= 0 || p.y < terrainH(p.x, p.z)) {
       scene.remove(pr.m);
+      if (pr.customMat) pr.customMat.dispose();
       projectiles.splice(i, 1);
     }
   }
@@ -1306,8 +1399,7 @@ function updatePickups(dt, t) {
       if (p.kind === 'coin') {
         const v = 5 + Math.floor(wave.num * 0.5);
         player.coins += v;
-        coinsCollectedTotal++;
-        Quests.onCoinsPickup();
+        Quests.onCoinsPickup(v);
         showToastSilent(v);
       } else if (p.kind === 'health') {
         player.hp = Math.min(player.maxHp, player.hp + 30);
@@ -1327,6 +1419,7 @@ function showToastSilent(v) {
   dmgNums.show(player.pos.clone(), `+${v}⬡`, '#ffcc00');
 }
 
+const currentSky = new THREE.Color();
 function updateDayNight(dt) {
   dayT = (dayT + dt / 150) % 1; // цикл 150 сек
   const ang = dayT * Math.PI * 2;
@@ -1334,17 +1427,17 @@ function updateDayNight(dt) {
   sunOrb.position.set(sx, sy, sz);
   sun.position.set(sx * 0.5, Math.max(20, sy * 0.5), sz * 0.5);
   const day = clamp(sy / 200, 0, 1);
-  const dusk = 1 - Math.abs(sy) / 160;
+  const dusk = clamp(1 - Math.abs(sy) / 160, 0, 1);
   sun.intensity = 0.15 + day * 1.3;
   sun.color.setRGB(1, 0.75 + day * 0.2, 0.55 + day * 0.35);
   hemi.intensity = 0.35 + day * 0.5;
   sunOrb.visible = sy > -60;
-  // фон
-  const sky = cNight.clone();
-  if (sy > 0) sky.lerp(cDawn, clamp(dusk, 0, 1));
-  if (sy > 100) sky.lerp(cDay, smoothstep(100, 260, sy));
-  scene.background = sky;
-  scene.fog.color.copy(sky).lerp(fogDay, 0.4);
+  // фон без утечки памяти
+  currentSky.copy(cNight);
+  if (sy > -20) currentSky.lerp(cDawn, dusk);
+  if (sy > 80) currentSky.lerp(cDay, smoothstep(80, 240, sy));
+  scene.background = currentSky;
+  scene.fog.color.copy(currentSky).lerp(fogDay, day * 0.4);
   window._stars.material.opacity = clamp(1 - day * 2.5, 0.15, 0.9);
   window._crystalMat.emissiveIntensity = 0.7 + (1 - day) * 0.8;
   window._beaconRing.rotation.z += dt * 1.5;
@@ -1357,6 +1450,8 @@ function animate(now) {
   const dt = Math.min((now - last) / 1000, 0.05);
   last = now;
   const t = now / 1000;
+
+  if (invulnT > 0) invulnT = Math.max(0, invulnT - dt);
 
   if (started && !paused && !gameOver && !shop.open) {
     gameTime += dt;
@@ -1374,11 +1469,22 @@ function animate(now) {
       if (wave.spawnTimer <= 0 && enemies.length < 34) {
         wave.spawnTimer = 0.7;
         const type = wave.spawnQueue.shift();
-        const a = Math.random() * Math.PI * 2;
-        const r = rand(45, 65);
-        const x = clamp(player.pos.x + Math.cos(a) * r, -280, 280);
-        const z = clamp(player.pos.z + Math.sin(a) * r, -280, 280);
-        makeEnemy(type, x, z);
+        let candX = 0, candZ = 0, spawned = false;
+        for (let tries = 0; tries < 8; tries++) {
+          const a = Math.random() * Math.PI * 2;
+          const r = rand(40, 60);
+          const tx = player.pos.x + Math.cos(a) * r;
+          const tz = player.pos.z + Math.sin(a) * r;
+          if (Math.hypot(tx, tz) < 275 && terrainH(tx, tz) < 26) {
+            candX = tx; candZ = tz; spawned = true; break;
+          }
+        }
+        if (!spawned) {
+          const toCenter = new THREE.Vector2(-player.pos.x, -player.pos.z).normalize();
+          candX = player.pos.x + toCenter.x * 45;
+          candZ = player.pos.z + toCenter.y * 45;
+        }
+        makeEnemy(type, candX, candZ);
         updateWaveCounter();
       }
     }
@@ -1403,9 +1509,11 @@ function animate(now) {
   }
 
   // камера
-  const bob = Math.sin(player.bobT * 6) * 0.06;
+  const speed2d = Math.hypot(player.vel.x, player.vel.z);
+  const targetBob = speed2d > 0.1 ? Math.sin(player.bobT * 6) * 0.06 : 0;
+  player.currentBob = lerp(player.currentBob || 0, targetBob, 1 - Math.pow(0.001, dt));
   const eyeH = 1.75;
-  camera.position.set(player.pos.x, player.pos.y + eyeH + bob, player.pos.z);
+  camera.position.set(player.pos.x, player.pos.y + eyeH + player.currentBob, player.pos.z);
   if (shake > 0) {
     shake = Math.max(0, shake - dt * 3);
     camera.position.x += rand(-1, 1) * shake * 0.25;

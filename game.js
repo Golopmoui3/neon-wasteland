@@ -111,6 +111,123 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x06030f, 0.0055);
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.1, 1500);
 camera.rotation.order = 'YXZ';
+scene.add(camera);
+
+// --- Процедурные 3D-модели оружия от первого лица (FPS Viewmodel) ---
+const weaponHolder = new THREE.Group();
+camera.add(weaponHolder);
+weaponHolder.position.set(0.28, -0.24, -0.48);
+let weaponRecoil = 0, weaponRecoilRot = 0;
+const weaponMeshes = [];
+
+{
+  // 1. Плазма-пистолет
+  const grp = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.065, 0.09, 0.32),
+    new THREE.MeshStandardMaterial({ color: 0x151825, metalness: 0.8, roughness: 0.3 })
+  );
+  grp.add(body);
+  const core = new THREE.Mesh(
+    new THREE.BoxGeometry(0.025, 0.025, 0.33),
+    new THREE.MeshBasicMaterial({ color: 0x00ffff })
+  );
+  core.position.set(0, 0.025, -0.01);
+  grp.add(core);
+  const grip = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.14, 0.07),
+    new THREE.MeshStandardMaterial({ color: 0x0a0c14, roughness: 0.7 })
+  );
+  grip.position.set(0, -0.09, 0.08);
+  grip.rotation.x = -0.35;
+  grp.add(grip);
+  const neon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.068, 0.012, 0.12),
+    new THREE.MeshBasicMaterial({ color: 0x00ffff })
+  );
+  neon.position.set(0, 0.01, 0.02);
+  grp.add(neon);
+  weaponHolder.add(grp);
+  weaponMeshes.push(grp);
+}
+{
+  // 2. Дробовик «Гром»
+  const grp = new THREE.Group();
+  const b1 = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.026, 0.026, 0.44, 8),
+    new THREE.MeshStandardMaterial({ color: 0x1e1820, metalness: 0.85, roughness: 0.25 })
+  );
+  b1.rotation.x = Math.PI / 2;
+  b1.position.set(-0.026, 0.015, -0.05);
+  grp.add(b1);
+  const b2 = b1.clone();
+  b2.position.set(0.026, 0.015, -0.05);
+  grp.add(b2);
+  const rec = new THREE.Mesh(
+    new THREE.BoxGeometry(0.1, 0.11, 0.24),
+    new THREE.MeshStandardMaterial({ color: 0x241410, metalness: 0.6, roughness: 0.4 })
+  );
+  rec.position.set(0, -0.01, 0.14);
+  grp.add(rec);
+  const heat = new THREE.Mesh(
+    new THREE.BoxGeometry(0.088, 0.018, 0.28),
+    new THREE.MeshBasicMaterial({ color: 0xff8800 })
+  );
+  heat.position.set(0, 0.045, -0.05);
+  grp.add(heat);
+  const grip = new THREE.Mesh(
+    new THREE.BoxGeometry(0.055, 0.15, 0.08),
+    new THREE.MeshStandardMaterial({ color: 0x0d0d12, roughness: 0.8 })
+  );
+  grip.position.set(0, -0.11, 0.18);
+  grip.rotation.x = -0.3;
+  grp.add(grip);
+  grp.visible = false;
+  weaponHolder.add(grp);
+  weaponMeshes.push(grp);
+}
+{
+  // 3. Рельсотрон «Копьё»
+  const grp = new THREE.Group();
+  const rail1 = new THREE.Mesh(
+    new THREE.BoxGeometry(0.022, 0.038, 0.58),
+    new THREE.MeshStandardMaterial({ color: 0x181024, metalness: 0.9, roughness: 0.2 })
+  );
+  rail1.position.set(-0.034, 0.01, -0.1);
+  grp.add(rail1);
+  const rail2 = rail1.clone();
+  rail2.position.set(0.034, 0.01, -0.1);
+  grp.add(rail2);
+  const beam = new THREE.Mesh(
+    new THREE.BoxGeometry(0.024, 0.024, 0.54),
+    new THREE.MeshBasicMaterial({ color: 0xff00ff })
+  );
+  beam.position.set(0, 0.01, -0.1);
+  grp.add(beam);
+  for (let k = 0; k < 4; k++) {
+    const ring = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.08, 0.028),
+      new THREE.MeshBasicMaterial({ color: 0xff00ff })
+    );
+    ring.position.set(0, 0.01, -0.28 + k * 0.11);
+    grp.add(ring);
+  }
+  const stock = new THREE.Mesh(
+    new THREE.BoxGeometry(0.085, 0.13, 0.26),
+    new THREE.MeshStandardMaterial({ color: 0x100a18, metalness: 0.7, roughness: 0.4 })
+  );
+  stock.position.set(0, -0.03, 0.22);
+  grp.add(stock);
+  grp.visible = false;
+  weaponHolder.add(grp);
+  weaponMeshes.push(grp);
+}
+
+function updateWeaponViewModel() {
+  for (let i = 0; i < weaponMeshes.length; i++) {
+    weaponMeshes[i].visible = (i === weaponState.cur);
+  }
+}
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
@@ -473,17 +590,33 @@ const player = {
   onGround: true,
   radius: 0.6,
   kills: 0, coins: 0, level: 1, xp: 0,
+  bestCombo: 0,
   damageMult: 1, fireRateMult: 1, speedMult: 1,
   bobT: 0,
 };
+
+let combo = 0, comboTimer = 0;
+const COMBO_MAX_TIME = 10.0;
+function updateComboHUD() {
+  const badge = $('combo-badge');
+  if (!badge) return;
+  if (combo >= 2 && comboTimer > 0) {
+    badge.style.opacity = '1';
+    $('combo-text').textContent = `🔥 КОМБО x${combo} (${comboTimer.toFixed(1)}с)`;
+    const pct = clamp(comboTimer / COMBO_MAX_TIME * 100, 0, 100);
+    $('combo-bar').style.width = pct + '%';
+  } else {
+    badge.style.opacity = '0';
+  }
+}
 
 const XP_NEEDED = lvl => Math.floor(80 * Math.pow(lvl, 1.35));
 
 // --- Оружие ---
 const WEAPONS = [
-  { id: 'pistol', name: 'ПЛАЗМА-ПИСТОЛЕТ', dmg: 13, interval: 0.24, spread: 0.012, pellets: 1, ammo: Infinity, color: 0x00ffff, beamW: 0.05, sfx: 'shootPistol', shake: 0 },
-  { id: 'shotgun', name: 'ДРОБОВИК «ГРОМ»', dmg: 8, interval: 0.85, spread: 0.09, pellets: 8, ammo: 24, color: 0xff8800, beamW: 0.04, sfx: 'shootShotgun', shake: 0.25 },
-  { id: 'rail', name: 'РЕЛЬСОТРОН «КОПЬЁ»', dmg: 95, interval: 1.5, spread: 0, pellets: 1, ammo: 10, color: 0xff00ff, beamW: 0.14, sfx: 'shootRail', shake: 0.5, pierce: true },
+  { id: 'pistol', name: 'ПЛАЗМА-ПИСТОЛЕТ', dmg: 13, interval: 0.24, spread: 0.012, pellets: 1, ammo: Infinity, color: 0x00ffff, beamW: 0.05, sfx: 'shootPistol', shake: 0, kick: 0.06, kickRot: 0.1 },
+  { id: 'shotgun', name: 'ДРОБОВИК «ГРОМ»', dmg: 8, interval: 0.85, spread: 0.09, pellets: 8, ammo: 24, color: 0xff8800, beamW: 0.04, sfx: 'shootShotgun', shake: 0.25, kick: 0.12, kickRot: 0.18 },
+  { id: 'rail', name: 'РЕЛЬСОТРОН «КОПЬЁ»', dmg: 95, interval: 1.5, spread: 0, pellets: 1, ammo: 10, color: 0xff00ff, beamW: 0.14, sfx: 'shootRail', shake: 0.5, pierce: true, kick: 0.16, kickRot: 0.24 },
 ];
 const weaponState = { cur: 0, cooldown: 0 };
 
@@ -563,8 +696,16 @@ function killEnemy(e, byPlayer = true) {
   rings.spawn(p, e.T.color, e.T.boss ? 22 : 6, e.T.boss ? 1.2 : 0.5);
   SFX.kill();
   if (byPlayer) {
-    const xp = e.T.xp;
+    combo++;
+    comboTimer = COMBO_MAX_TIME;
+    if (combo > player.bestCombo) player.bestCombo = combo;
+    const comboMult = 1 + Math.min(combo - 1, 20) * 0.15;
+    const xp = Math.round(e.T.xp * comboMult);
     player.xp += xp; player.kills++;
+    if (combo >= 2) {
+      dmgNums.show(player.pos.clone().add(V3(0, 1.8, 0)), `x${combo} СЕРИЯ!`, '#ffcc00');
+    }
+    updateComboHUD();
     if (e.T.boss) {
       addKillFeed(`БОСС ПОВЕРЖЕН! +${xp} XP`);
       showToast('БОСС ПОВЕРЖЕН!', 2.5);
@@ -576,6 +717,7 @@ function killEnemy(e, byPlayer = true) {
       const n = randi(e.T.coins[0], e.T.coins[1]);
       for (let k = 0; k < n; k++) spawnPickup('coin', p.x + rand(-1.5, 1.5), p.z + rand(-1.5, 1.5));
     }
+    if (combo >= 5 && Math.random() < 0.4) spawnPickup('coin', p.x, p.z);
     if (e.T.boss || Math.random() < 0.08) spawnPickup('ammo', p.x + rand(-2, 2), p.z + rand(-2, 2));
     if (e.T.boss || Math.random() < 0.06) spawnPickup('health', p.x + rand(-2, 2), p.z + rand(-2, 2));
     checkLevel();
@@ -1002,6 +1144,7 @@ function switchWeapon(i) {
   if (WEAPONS[i].ammo <= 0 && i !== 0) { showToast(`${WEAPONS[i].name}: нет патронов!`, 1.5); SFX.empty(); return; }
   weaponState.cur = i;
   weaponState.cooldown = Math.max(weaponState.cooldown, 0.25);
+  updateWeaponViewModel();
   SFX.buy();
   updateHUD();
 }
@@ -1136,6 +1279,8 @@ function shoot() {
   if (w.ammo !== Infinity) { w.ammo--; updateHUD(); }
   SFX[w.sfx]();
   shake += w.shake;
+  weaponRecoil = w.kick || 0.08;
+  weaponRecoilRot = w.kickRot || 0.14;
 
   const origin = camera.position.clone();
   const baseDir = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation);
@@ -1216,6 +1361,12 @@ function damagePlayer(dmg, fromPos) {
   if (invulnT > 0 || gameOver) return;
   invulnT = 0.35;
   player.hp = Math.max(0, player.hp - dmg);
+  if (combo > 1) {
+    showToast(`Серия прервана! (Комбо x${combo})`, 1.5);
+  }
+  combo = 0;
+  comboTimer = 0;
+  updateComboHUD();
   SFX.hurt();
   shake += 0.3;
   if (fromPos) {
@@ -1230,6 +1381,9 @@ function damagePlayer(dmg, fromPos) {
 }
 function doGameOver() {
   gameOver = true;
+  combo = 0;
+  comboTimer = 0;
+  updateComboHUD();
   const pScreen = $('pause-screen');
   if (pScreen) pScreen.style.display = 'none';
   document.exitPointerLock?.();
@@ -1237,6 +1391,7 @@ function doGameOver() {
   $('gameover-stats').innerHTML =
     `Волна: <b style="color:#0ff">${wave.num}</b><br>` +
     `Убийств: <b style="color:#0ff">${player.kills}</b><br>` +
+    `Макс. серия: <b style="color:#ffcc00">x${player.bestCombo}</b><br>` +
     `Уровень: <b style="color:#0ff">${player.level}</b><br>` +
     `Монет собрано: <b style="color:#0ff">${coinsCollectedTotal}</b><br>` +
     `Время: <b style="color:#0ff">${mins}м ${secs}с</b><br>` +
@@ -1546,6 +1701,17 @@ function animate(now) {
       beaconPromptT -= dt;
       if (beaconPromptT <= 0) { showToast('⬡ Маяк: нажми [E] — магазин', 1.6); beaconPromptT = 5; }
     }
+
+    // комбо-серия
+    if (comboTimer > 0) {
+      comboTimer -= dt;
+      if (comboTimer <= 0) {
+        if (combo >= 3) showToast(`Комбо завершено: x${combo} подряд!`, 2);
+        combo = 0;
+        comboTimer = 0;
+      }
+      updateComboHUD();
+    }
   }
 
   // камера
@@ -1560,6 +1726,14 @@ function animate(now) {
     camera.position.y += rand(-1, 1) * shake * 0.25;
   }
   camera.rotation.set(player.pitch, player.yaw, 0);
+
+  // процедурная анимация оружия (отдача и покачивание)
+  weaponRecoil = lerp(weaponRecoil, 0, 1 - Math.pow(0.0001, dt));
+  weaponRecoilRot = lerp(weaponRecoilRot, 0, 1 - Math.pow(0.0001, dt));
+  const swayX = Math.cos(player.bobT * 3) * 0.012;
+  const swayY = Math.abs(Math.sin(player.bobT * 6)) * 0.014;
+  weaponHolder.position.set(0.28 + swayX, -0.24 + swayY - weaponRecoil * 0.3, -0.48 + weaponRecoil);
+  weaponHolder.rotation.set(weaponRecoilRot, -swayX * 2, 0);
 
   // вспышка выстрела
   if (flashTime > 0) { flashTime -= dt; if (flashTime <= 0) flashLight.intensity = 0; }

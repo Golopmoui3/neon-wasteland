@@ -667,9 +667,9 @@ function makeEnemy(type, x, z) {
   // полоска HP
   const hpBg = new THREE.Sprite(SHARED_RES.hpBgMat);
   const hpFg = new THREE.Sprite(SHARED_RES.hpFgMat);
-  const bw = 1.4 * T.scale;
+  const bw = 1.4;
   hpBg.scale.set(bw, 0.14, 1); hpFg.scale.set(bw, 0.1, 1);
-  hpBg.position.y = 1.9 * T.scale; hpFg.position.y = 1.9 * T.scale;
+  hpBg.position.y = 1.9; hpFg.position.y = 1.9;
   g.add(hpBg); g.add(hpFg);
 
   const e = {
@@ -852,6 +852,7 @@ const Quests = {
     if (q.cur >= q.goal && !q.done) {
       q.done = true;
       player.coins += q.reward;
+      Ach.onCoins(player.coins);
       showToast(`✅ КВЕСТ: ${q.title} · +${q.reward} ⬡`, 3);
       SFX.levelup();
       updateHUD();
@@ -1159,6 +1160,7 @@ function saveGame() {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify({
       wave: wave.num,
+      waveCleared: wave.state === 'intermission',
       level: player.level,
       xp: player.xp,
       coins: player.coins,
@@ -1249,14 +1251,14 @@ $('btn-continue').onclick = () => {
     }
     Quests.render();
   }
-  wave.num = s.wave;
-  document.getElementById('wave-num').textContent = `ВОЛНА ${wave.num}`;
+  wave.num = s.waveCleared ? s.wave : Math.max(0, s.wave - 1);
+  document.getElementById('wave-num').textContent = `ВОЛНА ${wave.num + 1}`;
   started = true;
   $('start-screen').style.display = 'none';
   wave.state = 'intermission';
   wave.timer = 5;
   wave._lastCount = undefined;
-  showToast(`Продолжаем с волны ${s.wave}. Снова в бой!`, 3);
+  showToast(`Продолжаем с волны ${wave.num + 1}. Снова в бой!`, 3);
   updateHUD();
   lockPointer();
 };
@@ -1297,14 +1299,21 @@ function shoot() {
     const px = origin.x + baseDir.x * t, py = origin.y + baseDir.y * t, pz = origin.z + baseDir.z * t;
     if (py < terrainH(px, pz)) { sharedMaxT = t; break; }
   }
-  for (const c of colliders) {
-    const dx = c.x - origin.x, dz = c.z - origin.z;
-    const t = dx * baseDir.x + dz * baseDir.z;
-    if (t > 0.5 && t < sharedMaxT) {
-      const perpX = origin.x + baseDir.x * t - c.x;
-      const perpZ = origin.z + baseDir.z * t - c.z;
-      if (perpX * perpX + perpZ * perpZ < c.r * c.r) {
-        sharedMaxT = t;
+  const horizLen = Math.hypot(baseDir.x, baseDir.z);
+  if (horizLen > 0.001) {
+    const hx = baseDir.x / horizLen, hz = baseDir.z / horizLen;
+    for (const c of colliders) {
+      const dx = c.x - origin.x, dz = c.z - origin.z;
+      const t2d = dx * hx + dz * hz;
+      const t3d = t2d / horizLen;
+      if (t3d > 0.5 && t3d < sharedMaxT) {
+        const perpX = origin.x + hx * t2d - c.x;
+        const perpZ = origin.z + hz * t2d - c.z;
+        const hitY = origin.y + baseDir.y * t3d;
+        const colTop = terrainH(c.x, c.z) + Math.max(4.5, c.r * 3.5);
+        if (perpX * perpX + perpZ * perpZ < c.r * c.r && hitY <= colTop) {
+          sharedMaxT = t3d;
+        }
       }
     }
   }
@@ -1595,6 +1604,7 @@ function updatePickups(dt, t) {
         const v = 5 + Math.floor(wave.num * 0.5);
         player.coins += v;
         Quests.onCoinsPickup(v);
+        Ach.onCoins(player.coins);
         showToastSilent(v);
       } else if (p.kind === 'health') {
         player.hp = Math.min(player.maxHp, player.hp + 30);
@@ -1646,9 +1656,8 @@ function animate(now) {
   last = now;
   const t = now / 1000;
 
-  if (invulnT > 0) invulnT = Math.max(0, invulnT - dt);
-
   if (started && !paused && !gameOver && !shop.open) {
+    if (invulnT > 0) invulnT = Math.max(0, invulnT - dt);
     gameTime += dt;
 
     // волны
